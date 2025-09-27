@@ -51,6 +51,93 @@ void apply_energy_sobel(unsigned char* output, unsigned char* input, int width, 
         }
     }
 }
+#define SEAM_COUNT 10
+
+bool compute_seams(unsigned char* image, int width, int height, int channels)
+{
+    float* energy = (float*)malloc(width * height * sizeof(float));
+    if (!energy) return false;
+
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            int idx = (y * width + x) * channels;
+            unsigned char r = image[idx + 0];
+            unsigned char g = image[idx + 1];
+            unsigned char b = image[idx + 2];
+            energy[y * width + x] = 0.299f * r + 0.587f * g + 0.114f * b;
+        }
+    }
+
+    float* dp = (float*)malloc(width * height * sizeof(float));
+    if (!dp) return 1;
+    memcpy(dp, energy, width * height * sizeof(float));
+
+    for (int y = 1; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            float min_above = dp[(y - 1) * width + x];
+            if (x > 0)               min_above = fminf(min_above, dp[(y - 1) * width + (x - 1)]);
+            if (x < width - 1)       min_above = fminf(min_above, dp[(y - 1) * width + (x + 1)]);
+            dp[y * width + x] += min_above;
+        }
+    }
+
+    int min_indices[SEAM_COUNT];
+    float min_values[SEAM_COUNT];
+    for (int i = 0; i < SEAM_COUNT; i++) {
+        min_values[i] = FLT_MAX;
+        min_indices[i] = 0;
+    }
+    for (int x = 0; x < width; x++) {
+        float val = dp[(height - 1) * width + x];
+        for (int i = 0; i < SEAM_COUNT; i++) {
+            if (val < min_values[i]) {
+                // Shift larger values right
+                for (int j = SEAM_COUNT - 1; j > i; j--) {
+                    min_values[j] = min_values[j - 1];
+                    min_indices[j] = min_indices[j - 1];
+                }
+                min_values[i] = val;
+                min_indices[i] = x;
+                break;
+            }
+        }
+    }
+
+    for (int s = 0; s < SEAM_COUNT; s++) {
+        int* seam = (int*)malloc(height * sizeof(int));
+        if (!seam) continue;
+
+        seam[height - 1] = min_indices[s];
+
+        for (int y = height - 2; y >= 0; y--) {
+            int prev_x = seam[y + 1];
+            int best_x = prev_x;
+            float best_val = dp[y * width + prev_x];
+
+            if (prev_x > 0 && dp[y * width + (prev_x - 1)] < best_val) {
+                best_val = dp[y * width + (prev_x - 1)];
+                best_x = prev_x - 1;
+            }
+            if (prev_x < width - 1 && dp[y * width + (prev_x + 1)] < best_val) {
+                best_val = dp[y * width + (prev_x + 1)];
+                best_x = prev_x + 1;
+            }
+            seam[y] = best_x;
+        }
+
+        for (int y = 0; y < height; y++) {
+            int x = seam[y];
+            int idx = (y * width + x) * channels;
+            image[idx + 0] = 255;
+            image[idx + 1] = 0;
+            image[idx + 2] = 0;
+        }
+        free(seam);
+    }
+
+    free(dp);
+    free(energy);
+}
 int main(int argc, char* argv[])
 {
     if (argc < 2)
@@ -73,6 +160,10 @@ int main(int argc, char* argv[])
 
     apply_energy_sobel(output, img, width, height, channels);
     stbi_write_png("./images/sobel.png", width, height, channels, output, width * channels);
+
+    compute_seams(img, width, height, channels);
+    stbi_write_png("./images/output.png", width, height, channels, img, width * channels);
+
     free(output);
     stbi_image_free(img);
     return 0;
